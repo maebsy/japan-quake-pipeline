@@ -18,7 +18,8 @@ USGS FDSN API ─▶ raw/ (JSON per UTC day) ─▶ checks ─▶ lake/ (Parquet
 ```
 
 - **Incremental daily loads.** The unit of work is one UTC day. `quake run` re-processes the
-  trailing 7 days, so late USGS revisions and deletions are picked up.
+  trailing 7 days plus the days that are 100 and 180 days old, which is where USGS's late
+  reviews land (measured below).
 - **Idempotent.** Each day is replaced with a delete-insert inside one transaction, and every
   write is ordered. Re-running a day or a range gives the same output, which is checked with
   content and file hashes (`quake fingerprint`).
@@ -64,7 +65,7 @@ Commands (all accept `--data-dir`, default `./data` or `$QUAKE_DATA_DIR`):
 
 | Command | What it does |
 |---|---|
-| `quake run [--date D] [--lookback N]` | scheduled run: re-process UTC days D−N+1..D (default: yesterday, 7 days) |
+| `quake run [--date D] [--lookback N] [--revisit A,B]` | scheduled run: re-process UTC days D−N+1..D plus the days A and B days before D (defaults: yesterday, 7, `100,180`) |
 | `quake backfill --start S --end E [--from-raw]` | process an explicit range, from the API or from landed raw files |
 | `quake rebuild` | drop derived data and rebuild everything from landed raw files, offline |
 | `quake fingerprint [--files]` | row counts and content hashes of all output tables (and Parquet files) |
@@ -86,7 +87,77 @@ Set `QUAKE_USER_AGENT` to identify your client to USGS.
 
 ## Measured results
 
-RESULTS_PLACEHOLDER
+Every number below comes from one run of [`scripts/measure.sh`](scripts/measure.sh). The full
+log and the fingerprint files are in [`docs/measurements/2026-11-25/`](docs/measurements/2026-11-25/).
+
+- **Date:** 2026-11-25 (UTC)
+- **Code:** commit `439baaa`
+- **Environment:** Windows 10 (Git Bash), Python 3.12.10, uv 0.13.9, DuckDB 2.0.1, home
+  internet connection.
+
+### Build, tests and idempotency
+
+| Step | Command | Result | Wall time |
+|---|---|---|---|
+| Lint | `uv run ruff check .` and `uv run ruff format --check .` | pass | 0.4 s |
+| Tests | `uv run pytest` | 41 passed (offline) | 14.6 s |
+| Full run | `uv run quake backfill --start 2025-01-01 --end 2025-12-31` | 365/365 partitions, 1,345 events loaded, 0 rejected | 284.6 s |
+| Re-run from the API | the same command again | identical to the full run | 289.0 s |
+| Offline rebuild | `uv run quake rebuild` | identical to the full run | 34.1 s |
+| Scheduled run | `uv run quake run --date 2025-12-31` (7-day lookback plus 100- and 180-day revisits = 9 partitions) | identical to the full run | 7.3 s |
+
+"Identical" means that after each step, `uv run quake fingerprint --files` reported the same
+row count and content hash for all 6 output tables, and the same SHA-256 for all 369 Parquet
+files (365 lake partitions and 4 marts).
+
+The API re-run could only match because USGS did not revise any 2025 event in the five minutes
+between the two runs. The offline rebuild is the comparison that does not depend on the source.
+
+Where the time goes in the full run: 251 s of the 283 s are API calls (365 requests, about
+0.7 s each), 30 s are partition loads, and building the models takes 0.2 s.
+
+### What the 2025 data looks like (fetched 2026-11-25)
+
+- **Events:** 1,345 events, all with `type = earthquake`. By magnitude: M3: 3, M4: 1,193,
+  M5: 136, M6+: 13, none below M3. In this region the USGS catalog is essentially an M4+
+  catalog.
+- **Depth:** shallow (<70 km) 1,067, intermediate (70–300 km) 200, deep (≥300 km) 78.
+- **Daily activity:** 364 complete JST days, with a mean of 3.68 events per day. The busiest
+  was 2025-11-09 (JST), with 53 events and a maximum of M6.8.
+- **Largest event:** M7.6 at 2025-12-08 23:15 JST, labelled
+  "2025 Aomori Prefecture, Japan Earthquake" by USGS.
+- **Data quality:** no row was rejected and no check raised a warning in any 2025 partition.
+  The reject, quarantine and fail paths are exercised by the tests with synthetic bad rows,
+  not by real data.
+- **Storage:** 1.10 MB of raw JSON, 1.04 MB of Parquet across 365 daily files, 70 KB of mart
+  Parquet, and a 4.99 MB DuckDB file. With about 4 events per day, each Parquet file is mostly
+  fixed overhead, so the lake is not smaller than the raw JSON. Daily files were chosen for
+  idempotent replacement, not for compression.
+
+### Revision lag: why the scheduled run revisits old days
+
+Revision lag here is the time from an event's origin to its last USGS update, as of the fetch
+date:
+
+| Last update within | 7 d | 30 d | 60 d | 90 d | 100 d | 180 d | 365 d |
+|---|---|---|---|---|---|---|---|
+| Share of 2025 events | 0.0% | 0.0% | 0.0% | 89.4% | 96.3% | 99.2% | 99.9% |
+
+The median lag was 77.7 days (p10 67.4, p90 90.3). A 7-day lookback alone would therefore
+only ever store preliminary versions. `quake run` also re-processes the days that are 100 and
+180 days old. Re-reading a day at 100 days would have caught the final version of 96.3% of
+2025 events, and at 180 days 99.2%. This is one year of data seen from one date, not a
+guarantee for future revisions.
+
+### Reproduce
+
+```bash
+bash scripts/measure.sh            # about 10 minutes, about 740 USGS API requests
+uv run python scripts/stats.py     # the summary numbers above, from ./data
+```
+
+Durations depend on the network. Row counts and hashes change only if USGS revises 2025
+events.
 
 ## Scheduling
 
@@ -108,5 +179,6 @@ src/quake_pipeline/
   cli.py         `quake` command
   sql/           analytics models, run in file order
 tests/           pytest, synthetic USGS-shaped fixtures, no network
-docs/design.md   design notes
+scripts/         measure.sh (reproduces "Measured results"), stats.py
+docs/            design notes and the measurement log
 ```
