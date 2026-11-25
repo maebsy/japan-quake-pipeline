@@ -60,15 +60,22 @@ The unit of work is one UTC day. Loading a day always means:
 
 Because a day is always replaced as a whole, re-running it can never duplicate rows, and
 events that USGS deleted disappear on the next load of their day. A scheduled `quake run`
-re-processes the trailing 7 days (`--lookback`), which picks up revisions made in that window.
+re-processes the trailing 7 days (`--lookback`) plus the single days that are 100 and 180 days
+old (`--revisit`), which costs two extra API calls per run.
+
+Why the revisit ages: the first full-year load showed that no 2025 event had its last
+revision within 60 days of its origin time. USGS's review lands about two to three months
+later, so a short lookback alone only ever sees preliminary versions. Days are re-read at the
+ages where most final revisions had already happened; the measured distribution is in the
+README. Revisions later than 180 days are rare and are caught by an occasional
+`quake backfill`.
 `quake backfill --start --end` runs the same code path over any range, and
 `quake backfill --from-raw` or `quake rebuild` replays landed raw files without the network.
 
 Alternative considered: the API's `updatedafter` parameter returns only changed events, which
 is cheaper per run. But it delivers partial days, so the loader would need a merge and a
 separate way to detect deletions. With a few kilobytes per day, re-fetching whole days is
-cheaper to reason about. Revisions older than the lookback window are caught by a periodic
-backfill; the README reports how often 2025 events were revised after 7 days.
+cheaper to reason about.
 
 An event whose origin time is revised across midnight UTC can exist in two partitions until
 the older day is re-processed. `stg_events` keeps only the most recently updated version of
