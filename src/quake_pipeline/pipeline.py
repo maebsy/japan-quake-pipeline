@@ -1,0 +1,217 @@
+"""Orchestration: run a set of daily partitions, rebuild models and record run metadata."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import time
+import uuid
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta
+
+from .config import Settings
+from .extract import ExtractError, fetch_day, land_raw, read_raw
+from .quality import QualityError
+from .schema import SchemaError
+from .warehouse import MART_TABLES, build_models, connect, export_marts, load_partition
+
+Fetcher = Callable[[date, Settings], bytes]
+
+
+@dataclass
+class PartitionResult:
+    event_date: date
+    status: str
+    rows_loaded: int | None = None
+    rows_rejected: int | None = None
+    error: str | None = None
+
+
+@dataclass
+class RunSummary:
+    run_id: str
+    command: str
+    status: str
+    duration_ms: int
+    models_ms: int
+    partitions: list[PartitionResult] = field(default_factory=list)
+
+    @property
+    def failed(self) -> list[PartitionResult]:
+        return [p for p in self.partitions if p.status != "success"]
+
+
+def utcnow() -> datetime:
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
+def date_range(start: date, end: date) -> list[date]:
+    if end < start:
+        raise ValueError(f"end date {end} is before start date {start}")
+    return [start + timedelta(days=offset) for offset in range((end - start).days + 1)]
+
+
+def daily_window(
+    end: date | None, lookback_days: int, revisit_days: Iterable[int] = ()
+) -> list[date]:
+    """Days a scheduled run processes: the trailing window [end - lookback + 1, end] plus
+    one day at each revisit age (end - n), where late USGS reviews usually land."""
+    if lookback_days < 1:
+        raise ValueError("lookback_days must be >= 1")
+    end = end or (utcnow().date() - timedelta(days=1))
+    days = set(date_range(end - timedelta(days=lookback_days - 1), end))
+    for age in revisit_days:
+        if age < 1:
+            raise ValueError("revisit ages must be >= 1")
+        days.add(end - timedelta(days=age))
+    return sorted(days)
+
+
+def run_partitions(
+    settings: Settings,
+    days: Iterable[date],
+    *,
+    command: str,
+    from_raw: bool = False,
+    fetch: Fetcher | None = None,
+) -> RunSummary:
+    days = list(days)
+    fetch = fetch or fetch_day
+    con = connect(settings)
+    run_id = uuid.uuid4().hex
+    started_at = utcnow()
+    t_run = time.perf_counter()
+    con.execute(
+        "INSERT INTO pipeline_runs (run_id, command, started_at, status, partitions_requested) "
+        "VALUES (?, ?, ?, 'running', ?)",
+        [run_id, command, started_at, len(days)],
+    )
+    summary = RunSummary(
+        run_id=run_id, command=command, status="running", duration_ms=0, models_ms=0
+    )
+    try:
+        for day in days:
+            summary.partitions.append(_run_one(con, settings, run_id, day, from_raw, fetch))
+
+        t_models = time.perf_counter()
+        build_models(con)
+        export_marts(con, settings)
+        summary.models_ms = _ms_since(t_models)
+
+        n_failed = len(summary.failed)
+        if n_failed == 0:
+            summary.status = "success"
+        elif n_failed == len(days):
+            summary.status = "failed"
+        else:
+            summary.status = "partial"
+        error = "; ".join(f"{p.event_date}: {p.error}" for p in summary.failed) or None
+    except Exception as exc:
+        summary.status = "failed"
+        error = f"{type(exc).__name__}: {exc}"
+        raise
+    finally:
+        summary.duration_ms = _ms_since(t_run)
+        con.execute(
+            """
+            UPDATE pipeline_runs SET finished_at = ?, duration_ms = ?, status = ?,
+                partitions_succeeded = ?, partitions_failed = ?, models_ms = ?, error = ?
+            WHERE run_id = ?
+            """,
+            [
+                utcnow(),
+                summary.duration_ms,
+                summary.status,
+                sum(p.status == "success" for p in summary.partitions),
+                len(summary.failed),
+                summary.models_ms,
+                error,
+                run_id,
+            ],
+        )
+        con.close()
+    return summary
+
+
+def _run_one(con, settings: Settings, run_id: str, day: date, from_raw: bool, fetch: Fetcher):
+    started_at = utcnow()
+    extract_ms = load_ms = 0
+    counts: dict[str, int] = {}
+    checks: list = []
+    error = None
+    try:
+        t_extract = time.perf_counter()
+        if from_raw:
+            payload = read_raw(day, settings)
+        else:
+            payload = fetch(day, settings)
+            land_raw(day, payload, settings)
+        extract_ms = _ms_since(t_extract)
+
+        t_load = time.perf_counter()
+        counts, checks = load_partition(con, day, payload, settings)
+        load_ms = _ms_since(t_load)
+        status = "success"
+    except QualityError as exc:
+        status, error, checks = "failed", str(exc), exc.checks
+    except (SchemaError, ExtractError) as exc:
+        status, error = "failed", str(exc)
+
+    con.execute(
+        "INSERT INTO partition_loads VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            run_id,
+            day,
+            "raw" if from_raw else "api",
+            started_at,
+            extract_ms,
+            load_ms,
+            counts.get("rows_fetched"),
+            counts.get("rows_in_window"),
+            counts.get("rows_out_of_window"),
+            counts.get("rows_rejected"),
+            counts.get("rows_loaded"),
+            status,
+            json.dumps([c.as_dict() for c in checks]),
+            error,
+        ],
+    )
+    return PartitionResult(
+        event_date=day,
+        status=status,
+        rows_loaded=counts.get("rows_loaded"),
+        rows_rejected=counts.get("rows_rejected"),
+        error=error,
+    )
+
+
+def landed_raw_days(settings: Settings) -> list[date]:
+    if not settings.raw_dir.exists():
+        return []
+    days = []
+    for folder in settings.raw_dir.glob("event_date=*"):
+        if (folder / "events.geojson").exists():
+            days.append(date.fromisoformat(folder.name.split("=", 1)[1]))
+    return sorted(days)
+
+
+def reset_outputs(settings: Settings) -> None:
+    """Drop derived data (lake, quarantine, marts, warehouse tables). Raw files and run
+    metadata are kept, so everything can be rebuilt offline from the landed raw files."""
+    for folder in (settings.lake_dir, settings.quarantine_dir, settings.marts_dir):
+        if folder.exists():
+            shutil.rmtree(folder)
+    con = connect(settings)
+    try:
+        con.execute("DELETE FROM events")
+        con.execute("DELETE FROM partitions")
+        con.execute("DROP VIEW IF EXISTS stg_events")
+        for table in MART_TABLES:
+            con.execute(f"DROP TABLE IF EXISTS {table}")
+    finally:
+        con.close()
+
+
+def _ms_since(start: float) -> int:
+    return round((time.perf_counter() - start) * 1000)

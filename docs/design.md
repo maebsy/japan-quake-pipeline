@@ -1,0 +1,130 @@
+# Design notes
+
+## Goal
+
+A small but complete batch pipeline: daily incremental ingestion from a public API, load-time
+data-quality checks, a SQL-modelled analytics layer, idempotent re-runs and backfills, and
+run metadata you can inspect. The data volume is small on purpose, so the whole thing runs on
+a laptop and in a free CI runner. The design choices are the point, not the scale.
+
+## Source
+
+- USGS FDSN event web service, `https://earthquake.usgs.gov/fdsnws/event/1/query`, GeoJSON.
+- Filter: a bounding box around Japan (lat 24–46, lon 122–150), all event types and magnitudes.
+  The box also covers parts of Korea, the Kuril Islands and north-east Taiwan. `place_region`
+  keeps the USGS place label so those can be filtered out.
+- License: USGS data is U.S. public domain, and USGS asks for credit. The copyright page does
+  not say whether events contributed by non-USGS networks have the same status, so the README
+  credits the contributing networks too (the `network` column).
+- Behaviour that matters for the design:
+  - `endtime` is inclusive, so an event at exactly midnight can come back in two daily windows.
+  - Events are revised after they first appear (magnitude, location, review status), and the
+    `updated` field changes when they are. Events can also be deleted.
+  - One query returns at most 20,000 events. A day in this box is far below that, and the
+    extractor fails loudly if a response ever reaches the limit.
+
+## Layers
+
+```
+USGS API ──fetch_day──▶ raw/            one JSON file per UTC day, as received (latest snapshot)
+                          │
+                    parse + schema check (source contract)
+                          │
+                    row checks ──▶ quarantine/   rejected rows + reason, Parquet
+                          │
+                          ▼
+                       lake/            validated rows, Parquet (zstd), one file per UTC day
+                          │  delete-insert of that day, in one transaction
+                          ▼
+                 warehouse.duckdb       events, partitions          (silver)
+                          │  sql/*.sql in file order
+                          ▼
+                 stg_events → fct_events → agg_* tables             (gold)
+                          │
+                          ▼
+                       marts/           one Parquet file per gold table
+```
+
+Run metadata (`pipeline_runs`, `partition_loads`) lives in the same DuckDB file, apart from
+the output tables.
+
+## Incremental strategy: partition overwrite with a lookback window
+
+The unit of work is one UTC day. Loading a day always means:
+
+1. fetch the full snapshot of that day from the API and land it in `raw/`;
+2. validate it;
+3. write the valid rows to that day's Parquet file (temp file, then rename);
+4. `DELETE` that day from `events` and `INSERT` it back from the Parquet file, in one
+   transaction.
+
+Because a day is always replaced as a whole, re-running it can never duplicate rows, and
+events that USGS deleted disappear on the next load of their day. A scheduled `quake run`
+re-processes the trailing 7 days (`--lookback`), which picks up revisions made in that window.
+`quake backfill --start --end` runs the same code path over any range, and
+`quake backfill --from-raw` or `quake rebuild` replays landed raw files without the network.
+
+Alternative considered: the API's `updatedafter` parameter returns only changed events, which
+is cheaper per run. But it delivers partial days, so the loader would need a merge and a
+separate way to detect deletions. With a few kilobytes per day, re-fetching whole days is
+cheaper to reason about. Revisions older than the lookback window are caught by a periodic
+backfill; the README reports how often 2025 events were revised after 7 days.
+
+An event whose origin time is revised across midnight UTC can exist in two partitions until
+the older day is re-processed. `stg_events` keeps only the most recently updated version of
+each `event_id`, so the gold tables never double count it (covered by a test).
+
+## Data-quality checks
+
+| Check | Level | On failure |
+|---|---|---|
+| `schema`: every expected field present with the expected type (bool is not an int) | batch | partition fails, nothing written |
+| `not_null_keys`: id, origin time, updated time, lat, lon, depth | row | row quarantined with a reason |
+| `value_ranges`: lat/lon inside the bbox, depth −10..800 km, magnitude −2..10 | row | row quarantined with a reason |
+| `unique_event_id` within the day | batch | partition fails |
+| `reject_threshold`: rejected rows ≤ max(1, 5% of rows in the window) | batch | partition fails |
+| `null_magnitude` | row | kept, reported as a warning |
+| `updated_before_origin` | row | kept, reported as a warning |
+| out-of-window rows (the inclusive `endtime`) | row | dropped and counted, not an error |
+
+A failed partition keeps its previous good version in the lake and the warehouse. The run
+continues with the other days, ends as `partial`, and the CLI exits with code 1, so a
+scheduler marks it red. Every check result is stored as JSON in `partition_loads.checks`.
+
+## Determinism
+
+The target is that identical inputs give byte-identical outputs:
+
+- every Parquet write and every gold table uses an explicit `ORDER BY`;
+- output tables contain no load timestamps or run ids; those live only in the metadata tables;
+- tie-breaks are explicit (for example, the largest event of the day is ordered by magnitude,
+  then origin time, then id);
+- `quake fingerprint --files` prints the row count and an order-independent MD5 of every
+  output table, plus the SHA-256 of every Parquet file. A run and a re-run are compared with it.
+
+## Observability
+
+- `pipeline_runs`: one row per invocation, with status, duration, partitions requested,
+  succeeded and failed, and model build time.
+- `partition_loads`: one row per day per run, with rows fetched, in window, out of window,
+  rejected and loaded; extract and load time in ms; check results; and the error message.
+- `quake runs` prints the latest runs; `--markdown` output goes into the GitHub Actions job
+  summary.
+
+## Scheduling
+
+`.github/workflows/daily-ingest.yml` runs `quake run` with state carried between runs in the
+Actions cache. The cron trigger is commented out, so only manual runs are possible until the
+owner turns it on. A cache miss is safe: the run starts from an empty warehouse and loads the
+lookback window. For a long history, the cache is not durable storage (entries are evicted).
+A real deployment would keep `data/` in object storage, for example S3, and back it up there.
+
+## Known limitations
+
+- This is the USGS ComCat view of the region. It is not the Japan Meteorological Agency
+  catalog and should not be read as complete for small magnitudes.
+- The bounding box is a rectangle, not Japan's territory.
+- Staging rows are inserted with `executemany`, which is fine for hundreds of rows a day. A
+  larger feed should load through DuckDB's JSON reader or Arrow instead.
+- DuckDB allows one writer, so runs must not overlap. The workflow has a concurrency group for
+  this.

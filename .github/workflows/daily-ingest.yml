@@ -1,0 +1,66 @@
+name: daily-ingest
+
+# Written but not enabled: only manual runs are possible until the schedule below is
+# uncommented. See README "Scheduling" before turning it on.
+on:
+  workflow_dispatch:
+    inputs:
+      lookback:
+        description: "Trailing UTC days to re-process"
+        default: "7"
+  # schedule:
+  #   - cron: "30 1 * * *" # 01:30 UTC (10:30 JST), after the previous UTC day has closed
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-ingest
+  cancel-in-progress: false
+
+jobs:
+  ingest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      QUAKE_DATA_DIR: data
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked --no-dev
+
+      # The warehouse and raw snapshots persist between runs through the Actions cache.
+      # A cache miss is safe: the run starts from an empty warehouse and loads the window.
+      - name: Restore pipeline state
+        uses: actions/cache/restore@v4
+        with:
+          path: data
+          key: quake-data-${{ github.run_id }}
+          restore-keys: quake-data-
+
+      - name: Run pipeline
+        run: uv run quake run --lookback "${{ inputs.lookback || '7' }}"
+
+      - name: Save pipeline state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: data
+          key: quake-data-${{ github.run_id }}
+
+      - name: Run summary
+        if: always()
+        run: |
+          {
+            echo "## Recent runs"
+            uv run quake runs --limit 5 --markdown
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload marts
+        uses: actions/upload-artifact@v4
+        with:
+          name: marts
+          path: data/marts/*.parquet
+          retention-days: 14
