@@ -1,0 +1,103 @@
+date: 2026-11-27T10:01:52Z
+env: uv 0.13.9 (6b2d39dcc 2026-11-17 x86_64-pc-windows-msvc) | Python 3.12.10 | duckdb 2.0.1 | MINGW64_NT-10.0-19045 | commit 6a7c013
+$ uv sync --locked
+Resolved 29 packages in 1ms
+Uninstalled 10 packages in 2.14s
+ - contourpy==1.4.0
+ - cycler==0.12.1
+ - fonttools==4.69.1
+ - kiwisolver==1.5.1
+ - matplotlib==3.11.2
+ - numpy==2.5.5
+ - pillow==13.0.0
+ - pyparsing==3.3.3
+ - python-dateutil==4.0.0
+ - tzdata==2026.6
+exit=0 wall_s=2.2
+$ uv run ruff check .
+All checks passed!
+exit=0 wall_s=0.2
+$ uv run ruff format --check .
+22 files already formatted
+exit=0 wall_s=0.2
+$ uv run mypy
+Success: no issues found in 9 source files
+exit=0 wall_s=1.2
+$ uv run pytest --cov --cov-report=term
+.................................................                        [100%]
+=============================== tests coverage ================================
+______________ coverage: platform win32, python 3.12.10-final-0 _______________
+
+Name                              Stmts   Miss Branch BrPart  Cover   Missing
+-----------------------------------------------------------------------------
+src\quake_pipeline\__init__.py        1      0      0      0   100%
+src\quake_pipeline\cli.py            94      8     26      6    88%   83-84, 93->95, 100, 124, 168-170, 174
+src\quake_pipeline\config.py         41      0      0      0   100%
+src\quake_pipeline\db.py              9      1      2      1    82%   17
+src\quake_pipeline\extract.py        68      4     16      4    90%   72, 89, 91, 111
+src\quake_pipeline\pipeline.py      136      5     32      2    96%   135-138, 235, 238->237
+src\quake_pipeline\quality.py        35      0      0      0   100%
+src\quake_pipeline\schema.py         63      7     28      4    88%   92-93, 96, 99-100, 112-113
+src\quake_pipeline\warehouse.py     112      4     24      1    96%   190-192, 288
+-----------------------------------------------------------------------------
+TOTAL                               559     29    128     18    93%
+Required test coverage of 90.0% reached. Total coverage: 93.16%
+49 passed in 16.44s
+exit=0 wall_s=19.5
+$ uv run quake backfill --start 2025-01-01 --end 2025-12-31
+run d4e31721 backfill: success | partitions 365/365 ok | rows loaded 1345, rejected 0 | new 1345, changed 0, deleted 0 | model tests 6/6 passed | 244898 ms total, 121 ms models
+exit=0 wall_s=245.6
+$ uv run quake fingerprint --files > fp1.json  (exit=0)
+$ uv run quake backfill --start 2025-01-01 --end 2025-12-31
+run f4ff82ca backfill: success | partitions 365/365 ok | rows loaded 1345, rejected 0 | new 0, changed 0, deleted 0 | model tests 6/6 passed | 243327 ms total, 426 ms models
+exit=0 wall_s=243.8
+$ uv run quake fingerprint --files > fp2.json  (exit=0)
+$ uv run quake rebuild
+run 4840a0f1 rebuild: success | partitions 365/365 ok | rows loaded 1345, rejected 0 | new 1345, changed 0, deleted 0 | model tests 6/6 passed | 17900 ms total, 420 ms models
+exit=0 wall_s=18.6
+$ uv run quake fingerprint --files > fp3.json  (exit=0)
+$ uv run quake run --date 2025-12-31
+run 4638946d run: success | partitions 9/9 ok | rows loaded 49, rejected 0 | new 0, changed 0, deleted 0 | model tests 6/6 passed | 4977 ms total, 405 ms models
+exit=0 wall_s=5.4
+$ uv run quake fingerprint --files > fp4.json  (exit=0)
+$ uv run quake runs --limit 10
+run       command   status   started (UTC)        ms      partitions  failed  fetched  loaded  rejected  new/changed/deleted  model tests
+4638946d  run       success  2026-11-27 10:10:48  4977    9           0       49       49      0         0/0/0                6/6        
+4840a0f1  rebuild   success  2026-11-27 10:10:29  17900   365         0       1345     1345    0         1345/0/0             6/6        
+f4ff82ca  backfill  success  2026-11-27 10:06:24  243327  365         0       1345     1345    0         0/0/0                6/6        
+d4e31721  backfill  success  2026-11-27 10:02:18  244898  365         0       1345     1345    0         1345/0/0             6/6        
+exit=0 wall_s=0.5
+full run vs API re-run: tables identical=True, parquet files identical=True (369 files)
+full run vs offline rebuild: tables identical=True, parquet files identical=True (369 files)
+full run vs scheduled run: tables identical=True, parquet files identical=True (369 files)
+{"agg_daily_activity": {"md5": "ad9143cba1fa86e9d36dbc6b4d5747c3", "rows": 366}, "agg_monthly_magnitude_depth": {"md5": "09d9727f6f7aa97c121e193b183ecfc9", "rows": 70}, "agg_monthly_region": {"md5": "f4ae7648da50641689940e62f670241f", "rows": 43}, "events": {"md5": "687bdc2ebde86594ae148f5d6d0b618b", "rows": 1345}, "fct_events": {"md5": "57a138084c2c6ecd0b65e56384c695c8", "rows": 1345}, "partitions": {"md5": "7faea05f12395fb08336ebc25e388cfe", "rows": 365}}
+--- stats
+partitions, events loaded, rows rejected: (365, 1345, 0)
+event types: [('earthquake', 1345)]
+event ids in more than one partition: 0
+magnitude bands: [('M3', 3), ('M4', 1193), ('M5', 136), ('M6+', 13)]
+depth classes: [('deep (>=300 km)', 78), ('intermediate (70-300 km)', 200), ('shallow (<70 km)', 1067)]
+regions: [('Japan', 1059), ('Japan region', 167), ('Russia', 110), ('Taiwan', 8), ('North Korea', 1)]
+largest events (id, M, JST, place): [('us6000rtdt', 7.6, '2025-12-08 23:15', '2025 Aomori Prefecture, Japan Earthquake'), ('us6000pjny', 6.8, '2025-01-13 21:19', '15 km SE of Miyazaki, Japan'), ('us6000rmea', 6.8, '2025-11-09 17:03', '122 km E of Yamada, Japan')]
+complete JST days, mean and max events per complete day: (364, 3.68, 53)
+busiest JST days (date, events, max M): [(datetime.date(2025, 11, 9), 53, 6.8), (datetime.date(2025, 7, 2), 29, 5.6), (datetime.date(2025, 12, 9), 29, 6.6)]
+revision lag = last USGS update minus origin time, as of the fetch date
+  last update within   7 days: 0.0%
+  last update within  30 days: 0.0%
+  last update within  60 days: 0.0%
+  last update within  90 days: 89.4%
+  last update within 100 days: 96.3%
+  last update within 180 days: 99.2%
+  last update within 365 days: 99.9%
+  lag quantiles (days): p10=67.4 p50=77.7 p90=90.3
+time per run (command, status, total ms, extract ms, load ms, models ms, partitions):
+   ('backfill', 'success', 244898, 218572, 24395, 121, 365)
+   ('backfill', 'success', 243327, 226347, 15254, 426, 365)
+   ('rebuild', 'success', 17900, 3119, 13054, 420, 365)
+   ('run', 'success', 4977, 4166, 362, 405, 9)
+quality warnings in partition loads: []
+bytes in raw/: 1103637
+bytes in lake/: 1040506
+bytes in quarantine/: 0
+bytes in marts/: 70105
+bytes in warehouse.duckdb: 5517312

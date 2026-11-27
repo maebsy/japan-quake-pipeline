@@ -134,9 +134,33 @@ The target is that identical inputs give byte-identical outputs:
 - `pipeline_runs`: one row per invocation, with status, duration, partitions requested,
   succeeded and failed, and model build time.
 - `partition_loads`: one row per day per run, with rows fetched, in window, out of window,
-  rejected and loaded; extract and load time in ms; check results; and the error message.
+  rejected and loaded; new, changed and deleted events (see below); extract and load time in
+  ms; check results; and the error message.
+- `model_test_results`: one row per model test per run.
 - `quake runs` prints the latest runs; `--markdown` output goes into the GitHub Actions job
   summary.
+
+### Change tracking
+
+Replacing a whole day is simple but hides what changed. So before the delete-insert, the
+stored version of the day is compared with the new one by `event_id`:
+
+- **new**: an id not stored for that day before (first load, or a late arrival);
+- **changed**: the id is in both versions and USGS's `updated` time differs;
+- **deleted**: the id was stored but is no longer returned (deleted upstream, or moved to
+  another day by a revised origin time).
+
+These counts make the revisit windows observable. A scheduled run whose 100-day revisit
+reports `changed > 0` is catching exactly the late reviews the window was designed for. If a
+revisit keeps reporting zero for weeks, the window can be moved. The new columns are added to
+existing warehouses by an idempotent `ALTER TABLE … ADD COLUMN IF NOT EXISTS` on connect.
+
+## Code quality gates
+
+CI runs ruff (lint and format), mypy with `disallow_untyped_defs` over `src/`, and pytest
+with branch coverage and a 90% floor (`fail_under` in `pyproject.toml`). Tests never touch
+the network: the USGS client takes an injectable opener, and the pipeline takes an injectable
+fetch function.
 
 ## Scheduling
 

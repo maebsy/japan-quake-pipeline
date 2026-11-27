@@ -105,35 +105,42 @@ Set `QUAKE_USER_AGENT` to identify your client to USGS.
 ## Measured results
 
 Every number below comes from one run of [`scripts/measure.sh`](scripts/measure.sh). The full
-log and the fingerprint files are in [`docs/measurements/2026-11-25/`](docs/measurements/2026-11-25/).
+log and the fingerprint files are in [`docs/measurements/2026-11-27/`](docs/measurements/2026-11-27/).
 
-- **Date:** 2026-11-25 (UTC)
-- **Code:** commit `439baaa`
+- **Date:** 2026-11-27 (UTC)
+- **Code:** commit `6a7c013`
 - **Environment:** Windows 10 (Git Bash), Python 3.12.10, uv 0.13.9, DuckDB 2.0.1, home
   internet connection.
+
+An earlier run on 2026-11-25 at commit `439baaa` is kept in
+[`docs/measurements/2026-11-25/`](docs/measurements/2026-11-25/). Its fingerprints are
+identical to this run's: same table hashes and same Parquet SHA-256, two days and six
+commits apart.
 
 ### Build, tests and idempotency
 
 | Step | Command | Result | Wall time |
 |---|---|---|---|
 | Lint | `uv run ruff check .` and `uv run ruff format --check .` | pass | 0.4 s |
-| Tests | `uv run pytest` | 41 passed (offline) | 14.6 s |
-| Full run | `uv run quake backfill --start 2025-01-01 --end 2025-12-31` | 365/365 partitions, 1,345 events loaded, 0 rejected | 284.6 s |
-| Re-run from the API | the same command again | identical to the full run | 289.0 s |
-| Offline rebuild | `uv run quake rebuild` | identical to the full run | 34.1 s |
-| Scheduled run | `uv run quake run --date 2025-12-31` (7-day lookback plus 100- and 180-day revisits = 9 partitions) | identical to the full run | 7.3 s |
+| Types | `uv run mypy` | no issues in 9 source files | 1.2 s |
+| Tests | `uv run pytest --cov` | 49 passed (offline), 93.16% branch coverage (floor 90%) | 19.5 s |
+| Full run | `uv run quake backfill --start 2025-01-01 --end 2025-12-31` | 365/365 partitions, 1,345 events loaded (all new), 0 rejected, model tests 6/6 | 245.6 s |
+| Re-run from the API | the same command again | identical to the full run; 0 new, 0 changed, 0 deleted | 243.8 s |
+| Offline rebuild | `uv run quake rebuild` | identical to the full run | 18.6 s |
+| Scheduled run | `uv run quake run --date 2025-12-31` (7-day lookback plus 100- and 180-day revisits = 9 partitions) | identical to the full run | 5.4 s |
 
 "Identical" means that after each step, `uv run quake fingerprint --files` reported the same
 row count and content hash for all 6 output tables, and the same SHA-256 for all 369 Parquet
 files (365 lake partitions and 4 marts).
 
-The API re-run could only match because USGS did not revise any 2025 event in the five minutes
-between the two runs. The offline rebuild is the comparison that does not depend on the source.
+The API re-run matches only because USGS did not revise any 2025 event between the two runs,
+and the change counts confirm it: 0 new, 0 changed, 0 deleted. The offline rebuild is the
+comparison that does not depend on the source.
 
-Where the time goes in the full run: 251 s of the 283 s are API calls (365 requests, about
-0.7 s each), 30 s are partition loads, and building the models takes 0.2 s.
+Where the time goes in the full run: 219 s of the 245 s are API calls (365 requests, about
+0.6 s each), 24 s are partition loads, and building and testing the models takes 0.1 s.
 
-### What the 2025 data looks like (fetched 2026-11-25)
+### What the 2025 data looks like (fetched 2026-11-27)
 
 - **Events:** 1,345 events, all with `type = earthquake`. By magnitude: M3: 3, M4: 1,193,
   M5: 136, M6+: 13, none below M3. In this region the USGS catalog is essentially an M4+
@@ -147,8 +154,8 @@ Where the time goes in the full run: 251 s of the 283 s are API calls (365 reque
   The reject, quarantine and fail paths are exercised by the tests with synthetic bad rows,
   not by real data.
 - **Storage:** 1.10 MB of raw JSON, 1.04 MB of Parquet across 365 daily files, 70 KB of mart
-  Parquet, and a 4.99 MB DuckDB file. With about 4 events per day, each Parquet file is mostly
-  fixed overhead, so the lake is not smaller than the raw JSON. Daily files were chosen for
+  Parquet, and a 5.5 MB DuckDB file (including run metadata). With about 4 events per day, each
+  Parquet file is mostly fixed overhead, so the lake is not smaller than the raw JSON. Daily files were chosen for
   idempotent replacement, not for compression.
 
 ### Revision lag: why the scheduled run revisits old days
