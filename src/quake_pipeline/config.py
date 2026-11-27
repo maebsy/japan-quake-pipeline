@@ -38,6 +38,8 @@ class Settings:
     revisit_days: tuple[int, ...] = (100, 180)
     # A partition fails when rejected rows exceed max(1, ratio * rows_in_window).
     max_reject_ratio: float = 0.05
+    # Concurrent API requests during extract; loading stays sequential.
+    fetch_workers: int = 4
     http_timeout_s: float = 30.0
     http_retries: int = 3
 

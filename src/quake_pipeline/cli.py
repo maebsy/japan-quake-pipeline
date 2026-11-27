@@ -8,6 +8,7 @@ import sys
 from datetime import date
 
 from .config import Settings, load_settings
+from .monitor import check_freshness
 from .pipeline import (
     RunSummary,
     daily_window,
@@ -15,6 +16,7 @@ from .pipeline import (
     landed_raw_days,
     reset_outputs,
     run_partitions,
+    utcnow,
 )
 from .warehouse import connect, file_fingerprints, table_fingerprints
 
@@ -43,9 +45,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="comma-separated ages in days to re-process as well, or 'none' (default: 100,180)",
     )
 
+    workers_help = "concurrent API requests (default: 4); loading stays sequential"
+    run.add_argument("--workers", type=int, help=workers_help)
+
     backfill = sub.add_parser("backfill", help="process an explicit UTC date range")
     backfill.add_argument("--start", type=_date, required=True)
     backfill.add_argument("--end", type=_date, required=True)
+    backfill.add_argument("--workers", type=int, help=workers_help)
     backfill.add_argument(
         "--from-raw",
         action="store_true",
@@ -56,6 +62,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     fp = sub.add_parser("fingerprint", help="row counts and content hashes of all outputs")
     fp.add_argument("--files", action="store_true", help="also hash every Parquet file")
+
+    fresh = sub.add_parser(
+        "freshness", help="exit non-zero if loads lag behind yesterday or have recent holes"
+    )
+    fresh.add_argument("--max-lag-days", type=int, default=1)
+    fresh.add_argument("--window", type=int, default=7, help="days checked for holes")
+    fresh.add_argument("--today", type=_date, help="reference UTC date (default: today)")
 
     runs = sub.add_parser("runs", help="show recent run metadata")
     runs.add_argument("--limit", type=int, default=5)
@@ -71,11 +84,15 @@ def main(argv: list[str] | None = None) -> int:
         lookback = args.lookback or settings.lookback_days
         revisit = settings.revisit_days if args.revisit is None else args.revisit
         days = daily_window(args.date, lookback, revisit)
-        summary = run_partitions(settings, days, command="run")
+        workers = args.workers or settings.fetch_workers
+        summary = run_partitions(settings, days, command="run", workers=workers)
         return _report(summary)
     if args.command == "backfill":
         days = date_range(args.start, args.end)
-        summary = run_partitions(settings, days, command="backfill", from_raw=args.from_raw)
+        workers = args.workers or settings.fetch_workers
+        summary = run_partitions(
+            settings, days, command="backfill", from_raw=args.from_raw, workers=workers
+        )
         return _report(summary)
     if args.command == "rebuild":
         days = landed_raw_days(settings)
@@ -94,6 +111,19 @@ def main(argv: list[str] | None = None) -> int:
             out["files"] = file_fingerprints(settings)
         print(json.dumps(out, indent=2, sort_keys=True))
         return 0
+    if args.command == "freshness":
+        today = args.today or utcnow().date()
+        result = check_freshness(
+            settings, today, max_lag_days=args.max_lag_days, window_days=args.window
+        )
+        missing = ", ".join(d.isoformat() for d in result.missing_in_window) or "none"
+        print(
+            f"freshness: {'ok' if result.ok else 'STALE'} | expected latest "
+            f"{result.expected_latest} | latest loaded {result.latest_loaded} | "
+            f"lag {result.lag_days} d (max {result.max_lag_days}) | "
+            f"missing in last {args.window} d: {missing} | last success {result.last_success_at}"
+        )
+        return 0 if result.ok else 1
     if args.command == "runs":
         print(_runs_table(settings, args.limit, args.markdown))
         return 0

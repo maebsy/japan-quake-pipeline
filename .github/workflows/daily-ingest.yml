@@ -43,6 +43,11 @@ jobs:
       - name: Run pipeline
         run: uv run quake run --lookback "${{ inputs.lookback || '7' }}"
 
+      # Fails the job when the newest loaded day is older than yesterday (UTC) or a day in
+      # the last week never loaded successfully, even if this run itself succeeded.
+      - name: Check freshness
+        run: uv run quake freshness --max-lag-days 1 --window "${{ inputs.lookback || '7' }}"
+
       - name: Save pipeline state
         if: always()
         uses: actions/cache/save@v4

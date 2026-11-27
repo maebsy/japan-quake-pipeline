@@ -6,7 +6,8 @@ import json
 import shutil
 import time
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 
@@ -26,6 +27,18 @@ from .warehouse import (
 )
 
 Fetcher = Callable[[date, Settings], bytes]
+
+
+@dataclass(frozen=True)
+class Extracted:
+    """Result of the extract step for one day: a payload or the error that prevented it."""
+
+    day: date
+    source: str  # "api" or "raw"
+    started_at: datetime
+    extract_ms: int
+    payload: bytes | None = None
+    error: ExtractError | None = None
 
 
 @dataclass
@@ -88,9 +101,14 @@ def run_partitions(
     command: str,
     from_raw: bool = False,
     fetch: Fetcher | None = None,
+    workers: int = 1,
 ) -> RunSummary:
+    """Load `days` in date order. With workers > 1 the API calls run concurrently, but
+    loading stays sequential and in date order, so outputs do not depend on `workers`."""
     days = list(days)
     fetch = fetch or fetch_day
+    if workers < 1:
+        raise ValueError("workers must be >= 1")
     con = connect(settings)
     run_id = uuid.uuid4().hex
     started_at = utcnow()
@@ -104,8 +122,8 @@ def run_partitions(
         run_id=run_id, command=command, status="running", duration_ms=0, models_ms=0
     )
     try:
-        for day in days:
-            summary.partitions.append(_run_one(con, settings, run_id, day, from_raw, fetch))
+        for extracted in _extract_all(days, settings, from_raw, fetch, workers):
+            summary.partitions.append(_run_one(con, settings, run_id, extracted))
 
         t_models = time.perf_counter()
         build_models(con)
@@ -159,30 +177,48 @@ def run_partitions(
     return summary
 
 
-def _run_one(
-    con: duckdb.DuckDBPyConnection,
-    settings: Settings,
-    run_id: str,
-    day: date,
-    from_raw: bool,
-    fetch: Fetcher,
-) -> PartitionResult:
+def _extract_one(day: date, settings: Settings, from_raw: bool, fetch: Fetcher) -> Extracted:
+    source = "raw" if from_raw else "api"
     started_at = utcnow()
-    extract_ms = load_ms = 0
-    counts: dict[str, int] = {}
-    checks: list = []
-    error = None
+    t_extract = time.perf_counter()
     try:
-        t_extract = time.perf_counter()
         if from_raw:
             payload = read_raw(day, settings)
         else:
             payload = fetch(day, settings)
-            land_raw(day, payload, settings)
-        extract_ms = _ms_since(t_extract)
+            land_raw(day, payload, settings)  # one file per day, safe from worker threads
+    except ExtractError as exc:
+        return Extracted(day, source, started_at, _ms_since(t_extract), error=exc)
+    return Extracted(day, source, started_at, _ms_since(t_extract), payload=payload)
 
+
+def _extract_all(
+    days: list[date], settings: Settings, from_raw: bool, fetch: Fetcher, workers: int
+) -> Iterator[Extracted]:
+    """Yield extract results in the order of `days`, fetching up to `workers` at a time."""
+    if workers == 1 or from_raw or len(days) < 2:
+        for day in days:
+            yield _extract_one(day, settings, from_raw, fetch)
+        return
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="fetch") as pool:
+        # map() keeps input order, so loading below happens in date order.
+        yield from pool.map(lambda d: _extract_one(d, settings, from_raw, fetch), days)
+
+
+def _run_one(
+    con: duckdb.DuckDBPyConnection, settings: Settings, run_id: str, extracted: Extracted
+) -> PartitionResult:
+    day = extracted.day
+    load_ms = 0
+    counts: dict[str, int] = {}
+    checks: list = []
+    error = None
+    try:
+        if extracted.error is not None:
+            raise extracted.error
+        assert extracted.payload is not None
         t_load = time.perf_counter()
-        counts, checks = load_partition(con, day, payload, settings)
+        counts, checks = load_partition(con, day, extracted.payload, settings)
         load_ms = _ms_since(t_load)
         status = "success"
     except QualityError as exc:
@@ -201,9 +237,9 @@ def _run_one(
         [
             run_id,
             day,
-            "raw" if from_raw else "api",
-            started_at,
-            extract_ms,
+            extracted.source,
+            extracted.started_at,
+            extracted.extract_ms,
             load_ms,
             counts.get("rows_fetched"),
             counts.get("rows_in_window"),

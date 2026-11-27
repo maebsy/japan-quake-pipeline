@@ -172,7 +172,7 @@ def test_cli_run_processes_lookback_and_revisit_days(settings, monkeypatch):
     monkeypatch.setattr("quake_pipeline.pipeline.fetch_day", source)
     args = ["--data-dir", str(settings.data_dir), "run", "--date", "2026-10-03"]
     assert cli.main([*args, "--lookback", "2", "--revisit", "100"]) == 0
-    assert source.calls == [date(2026, 6, 25), D2, D3]
+    assert sorted(source.calls) == [date(2026, 6, 25), D2, D3]  # fetched concurrently
     source.calls.clear()
     assert cli.main([*args, "--lookback", "1", "--revisit", "none"]) == 0
     assert source.calls == [D3]
