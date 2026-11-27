@@ -119,37 +119,44 @@ Every number below comes from one run of [`scripts/measure.sh`](scripts/measure.
 log and the fingerprint files are in [`docs/measurements/2026-11-27/`](docs/measurements/2026-11-27/).
 
 - **Date:** 2026-11-27 (UTC)
-- **Code:** commit `6a7c013`
+- **Code:** commit `390a6fe`
 - **Environment:** Windows 10 (Git Bash), Python 3.12.10, uv 0.13.9, DuckDB 2.0.1, home
   internet connection.
 
 An earlier run on 2026-11-25 at commit `439baaa` is kept in
 [`docs/measurements/2026-11-25/`](docs/measurements/2026-11-25/). Its fingerprints are
-identical to this run's: same table hashes and same Parquet SHA-256, two days and six
-commits apart.
+identical to this run's: same table hashes and same Parquet SHA-256, two days and ten commits
+apart. A failed run from earlier on 2026-11-27, which led to the rate limit, is kept in
+[`docs/measurements/2026-11-27-rate-limited/`](docs/measurements/2026-11-27-rate-limited/).
 
 ### Build, tests and idempotency
 
 | Step | Command | Result | Wall time |
 |---|---|---|---|
-| Lint | `uv run ruff check .` and `uv run ruff format --check .` | pass | 0.4 s |
-| Types | `uv run mypy` | no issues in 9 source files | 1.2 s |
-| Tests | `uv run pytest --cov` | 49 passed (offline), 93.16% branch coverage (floor 90%) | 19.5 s |
-| Full run | `uv run quake backfill --start 2025-01-01 --end 2025-12-31` | 365/365 partitions, 1,345 events loaded (all new), 0 rejected, model tests 6/6 | 245.6 s |
-| Re-run from the API | the same command again | identical to the full run; 0 new, 0 changed, 0 deleted | 243.8 s |
-| Offline rebuild | `uv run quake rebuild` | identical to the full run | 18.6 s |
-| Scheduled run | `uv run quake run --date 2025-12-31` (7-day lookback plus 100- and 180-day revisits = 9 partitions) | identical to the full run | 5.4 s |
+| Lint | `uv run ruff check .` and `uv run ruff format --check .` | pass | 0.2 s |
+| Types | `uv run mypy` | no issues in 10 source files | 0.5 s |
+| Tests | `uv run pytest --cov` | 62 passed (offline), 93.65% branch coverage (floor 90%) | 14.8 s |
+| Full run, sequential fetch | `uv run quake backfill --start 2025-01-01 --end 2025-12-31 --workers 1` | 365/365 partitions, 1,345 events loaded (all new), 0 rejected, model tests 6/6 | 238.4 s |
+| Re-run, 2 workers, 2 req/s | the same range with the default `--workers 2` | identical to the full run; 0 new, 0 changed, 0 deleted | 183.4 s |
+| Offline rebuild | `uv run quake rebuild` | identical to the full run | 17.1 s |
+| Scheduled run | `uv run quake run --date 2025-12-31` (7-day lookback plus 100- and 180-day revisits = 9 partitions) | identical to the full run | 5.1 s |
+| Freshness | `uv run quake freshness --today 2026-01-01` | ok: latest loaded 2025-12-31, lag 0 d, no missing days | 0.5 s |
 
 "Identical" means that after each step, `uv run quake fingerprint --files` reported the same
 row count and content hash for all 6 output tables, and the same SHA-256 for all 369 Parquet
-files (365 lake partitions and 4 marts).
+files (365 lake partitions and 4 marts). The second row also shows that concurrent fetching
+does not change the output.
 
 The API re-run matches only because USGS did not revise any 2025 event between the two runs,
 and the change counts confirm it: 0 new, 0 changed, 0 deleted. The offline rebuild is the
 comparison that does not depend on the source.
 
-Where the time goes in the full run: 219 s of the 245 s are API calls (365 requests, about
-0.6 s each), 24 s are partition loads, and building and testing the models takes 0.1 s.
+Where the time goes: in the sequential full run, 221 s of the 238 s are API calls (365
+requests, about 0.6 s each), 15 s are partition loads, and building and testing the models
+takes 0.1 s. The 2-worker re-run is bounded by the rate limit: 365 requests at 2 per second
+take at least 182.5 s. An earlier unthrottled 4-worker run finished in 54.6 s, but USGS
+answered the next run with HTTP 429. The limit trades that speed for being a polite client
+(see the [design notes](docs/design.md#politeness-and-rate-limits)).
 
 ### What the 2025 data looks like (fetched 2026-11-27)
 
