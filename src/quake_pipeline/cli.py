@@ -105,10 +105,15 @@ def _report(summary: RunSummary) -> int:
     rejected = sum(p.rows_rejected or 0 for p in summary.partitions)
     n_ok = len(summary.partitions) - len(summary.failed)
     tests_ok = sum(t["status"] == "pass" for t in summary.model_tests)
+    new, changed, deleted = (
+        sum(getattr(p, f) or 0 for p in summary.partitions)
+        for f in ("rows_new", "rows_changed", "rows_deleted")
+    )
     print(
         f"run {summary.run_id[:8]} {summary.command}: {summary.status} | "
         f"partitions {n_ok}/{len(summary.partitions)} ok | "
         f"rows loaded {loaded}, rejected {rejected} | "
+        f"new {new}, changed {changed}, deleted {deleted} | "
         f"model tests {tests_ok}/{len(summary.model_tests)} passed | "
         f"{summary.duration_ms} ms total, {summary.models_ms} ms models"
     )
@@ -129,6 +134,8 @@ def _runs_table(settings, limit: int, markdown: bool) -> str:
                    r.duration_ms, r.partitions_requested, r.partitions_failed,
                    coalesce(sum(l.rows_fetched), 0), coalesce(sum(l.rows_loaded), 0),
                    coalesce(sum(l.rows_rejected), 0),
+                   coalesce(sum(l.rows_new), 0) || '/' || coalesce(sum(l.rows_changed), 0)
+                       || '/' || coalesce(sum(l.rows_deleted), 0),
                    (SELECT count(*) FILTER (WHERE t.status = 'pass') || '/' || count(*)
                     FROM model_test_results t WHERE t.run_id = r.run_id)
             FROM pipeline_runs r LEFT JOIN partition_loads l USING (run_id)
@@ -151,6 +158,7 @@ def _runs_table(settings, limit: int, markdown: bool) -> str:
         "fetched",
         "loaded",
         "rejected",
+        "new/changed/deleted",
         "model tests",
     ]
     if markdown:

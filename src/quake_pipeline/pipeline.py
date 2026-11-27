@@ -32,6 +32,9 @@ class PartitionResult:
     status: str
     rows_loaded: int | None = None
     rows_rejected: int | None = None
+    rows_new: int | None = None
+    rows_changed: int | None = None
+    rows_deleted: int | None = None
     error: str | None = None
 
 
@@ -179,7 +182,13 @@ def _run_one(con, settings: Settings, run_id: str, day: date, from_raw: bool, fe
         status, error = "failed", str(exc)
 
     con.execute(
-        "INSERT INTO partition_loads VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        """
+        INSERT INTO partition_loads (
+            run_id, event_date, source, started_at, extract_ms, load_ms, rows_fetched,
+            rows_in_window, rows_out_of_window, rows_rejected, rows_loaded, status, checks,
+            error, rows_new, rows_changed, rows_deleted
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
         [
             run_id,
             day,
@@ -195,6 +204,9 @@ def _run_one(con, settings: Settings, run_id: str, day: date, from_raw: bool, fe
             status,
             json.dumps([c.as_dict() for c in checks]),
             error,
+            counts.get("rows_new"),
+            counts.get("rows_changed"),
+            counts.get("rows_deleted"),
         ],
     )
     return PartitionResult(
@@ -202,6 +214,9 @@ def _run_one(con, settings: Settings, run_id: str, day: date, from_raw: bool, fe
         status=status,
         rows_loaded=counts.get("rows_loaded"),
         rows_rejected=counts.get("rows_rejected"),
+        rows_new=counts.get("rows_new"),
+        rows_changed=counts.get("rows_changed"),
+        rows_deleted=counts.get("rows_deleted"),
         error=error,
     )
 

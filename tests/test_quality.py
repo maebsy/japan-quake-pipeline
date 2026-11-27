@@ -34,6 +34,9 @@ def test_clean_partition_loads_all_rows(con, settings):
         "rows_rejected": 0,
         "rows_out_of_window": 0,
         "rows_loaded": 3,
+        "rows_new": 3,
+        "rows_changed": 0,
+        "rows_deleted": 0,
     }
     assert all(c.status == "pass" for c in checks)
 

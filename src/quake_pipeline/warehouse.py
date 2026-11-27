@@ -83,6 +83,13 @@ EVENT_COLUMNS = (
     "event_type, review_status, tsunami_flag, significance, network, n_stations, azimuthal_gap, rms"
 )
 
+# Columns added after the first release; applied to existing warehouses on connect.
+MIGRATIONS = [
+    "ALTER TABLE partition_loads ADD COLUMN IF NOT EXISTS rows_new INTEGER",
+    "ALTER TABLE partition_loads ADD COLUMN IF NOT EXISTS rows_changed INTEGER",
+    "ALTER TABLE partition_loads ADD COLUMN IF NOT EXISTS rows_deleted INTEGER",
+]
+
 # Tables whose content must be identical after a re-run over the same data.
 OUTPUT_TABLES = [
     "events",
@@ -100,6 +107,8 @@ def connect(settings: Settings) -> duckdb.DuckDBPyConnection:
     con = duckdb.connect(str(settings.warehouse_path))
     con.execute("SET TimeZone = 'UTC'")
     con.execute(DDL)
+    for statement in MIGRATIONS:
+        con.execute(statement)
     return con
 
 
@@ -164,6 +173,7 @@ def load_partition(
     # Delete-insert inside one transaction: re-running a day replaces it, never appends.
     con.execute("BEGIN TRANSACTION")
     try:
+        counts.update(_change_counts(con, day, lake_file))
         con.execute("DELETE FROM events WHERE event_date = ?", [day])
         con.execute(
             f"INSERT INTO events SELECT event_date, {EVENT_COLUMNS} "
@@ -183,6 +193,25 @@ def load_partition(
         "SELECT rows_loaded FROM partitions WHERE event_date = ?", [day]
     ).fetchone()[0]
     return counts, checks
+
+
+def _change_counts(con: duckdb.DuckDBPyConnection, day: date, lake_file: Path) -> dict[str, int]:
+    """Compare the day's stored version with the new one, using USGS's `updated` time as the
+    revision marker: new ids, ids whose `updated` changed, and ids no longer returned."""
+    rows_new, rows_changed, rows_deleted = con.execute(
+        f"""
+        WITH old AS (SELECT event_id, updated_at FROM events WHERE event_date = ?),
+        new AS (SELECT event_id, updated_at FROM read_parquet('{_sql_path(lake_file)}'))
+        SELECT
+            count(*) FILTER (WHERE old.event_id IS NULL),
+            count(*) FILTER (WHERE old.event_id IS NOT NULL AND new.event_id IS NOT NULL
+                             AND old.updated_at <> new.updated_at),
+            count(*) FILTER (WHERE new.event_id IS NULL)
+        FROM old FULL OUTER JOIN new ON old.event_id = new.event_id
+        """,
+        [day],
+    ).fetchone()
+    return {"rows_new": rows_new, "rows_changed": rows_changed, "rows_deleted": rows_deleted}
 
 
 def _sql_files(folder: str) -> list[tuple[str, str]]:
