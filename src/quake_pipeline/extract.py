@@ -11,6 +11,7 @@ import urllib.request
 from collections.abc import Callable
 from datetime import date, timedelta
 from pathlib import Path
+from typing import Any
 
 from .config import USGS_MAX_EVENTS, USGS_QUERY_URL, Settings
 
@@ -43,7 +44,7 @@ def build_query_url(day: date, settings: Settings) -> str:
     return f"{USGS_QUERY_URL}?{urllib.parse.urlencode(params)}"
 
 
-Opener = Callable[..., object]
+Opener = Callable[..., Any]
 
 
 def fetch_day(

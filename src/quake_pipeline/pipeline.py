@@ -10,6 +10,8 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 
+import duckdb
+
 from .config import Settings
 from .extract import ExtractError, fetch_day, land_raw, read_raw
 from .quality import QualityError
@@ -157,7 +159,14 @@ def run_partitions(
     return summary
 
 
-def _run_one(con, settings: Settings, run_id: str, day: date, from_raw: bool, fetch: Fetcher):
+def _run_one(
+    con: duckdb.DuckDBPyConnection,
+    settings: Settings,
+    run_id: str,
+    day: date,
+    from_raw: bool,
+    fetch: Fetcher,
+) -> PartitionResult:
     started_at = utcnow()
     extract_ms = load_ms = 0
     counts: dict[str, int] = {}

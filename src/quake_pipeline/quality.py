@@ -14,6 +14,7 @@ from datetime import date, datetime, time, timedelta
 import duckdb
 
 from .config import BBox
+from .db import fetch_one
 
 KEY_COLUMNS = ["event_id", "event_time_ms", "updated_ms", "latitude", "longitude", "depth_km"]
 DEPTH_RANGE_KM = (-10.0, 800.0)  # USGS reports small negative depths for shallow events
@@ -90,7 +91,8 @@ def evaluate(
 ) -> tuple[list[CheckResult], dict[str, int]]:
     """Evaluate batch-level checks on `stg_checked`. Returns (checks, counts)."""
     (in_window, valid, rejected, out_of_window, null_key, out_of_range, null_mag, upd_before) = (
-        con.execute(
+        fetch_one(
+            con,
             """
             SELECT
                 count(*) FILTER (WHERE row_status <> 'out_of_window'),
@@ -102,18 +104,19 @@ def evaluate(
                 count(*) FILTER (WHERE row_status = 'valid' AND magnitude IS NULL),
                 count(*) FILTER (WHERE row_status = 'valid' AND updated_at < event_time)
             FROM stg_checked
-            """
-        ).fetchone()
+            """,
+        )
     )
-    duplicate_ids = con.execute(
+    duplicate_ids = fetch_one(
+        con,
         """
         SELECT count(*) FROM (
             SELECT event_id FROM stg_checked
             WHERE row_status <> 'out_of_window' AND event_id IS NOT NULL
             GROUP BY event_id HAVING count(*) > 1
         )
-        """
-    ).fetchone()[0]
+        """,
+    )[0]
     reject_limit = max(1, math.floor(max_reject_ratio * in_window))
 
     checks = [

@@ -11,6 +11,7 @@ from pathlib import Path
 import duckdb
 
 from .config import Settings
+from .db import fetch_one
 from .quality import QualityError, annotate_rows, evaluate
 from .schema import STAGING_COLUMNS, parse_features
 
@@ -189,16 +190,17 @@ def load_partition(
     except Exception:
         con.execute("ROLLBACK")
         raise
-    counts["rows_loaded"] = con.execute(
-        "SELECT rows_loaded FROM partitions WHERE event_date = ?", [day]
-    ).fetchone()[0]
+    counts["rows_loaded"] = fetch_one(
+        con, "SELECT rows_loaded FROM partitions WHERE event_date = ?", [day]
+    )[0]
     return counts, checks
 
 
 def _change_counts(con: duckdb.DuckDBPyConnection, day: date, lake_file: Path) -> dict[str, int]:
     """Compare the day's stored version with the new one, using USGS's `updated` time as the
     revision marker: new ids, ids whose `updated` changed, and ids no longer returned."""
-    rows_new, rows_changed, rows_deleted = con.execute(
+    rows_new, rows_changed, rows_deleted = fetch_one(
+        con,
         f"""
         WITH old AS (SELECT event_id, updated_at FROM events WHERE event_date = ?),
         new AS (SELECT event_id, updated_at FROM read_parquet('{_sql_path(lake_file)}'))
@@ -210,7 +212,7 @@ def _change_counts(con: duckdb.DuckDBPyConnection, day: date, lake_file: Path) -
         FROM old FULL OUTER JOIN new ON old.event_id = new.event_id
         """,
         [day],
-    ).fetchone()
+    )
     return {"rows_new": rows_new, "rows_changed": rows_changed, "rows_deleted": rows_deleted}
 
 
@@ -243,7 +245,7 @@ def build_models(con: duckdb.DuckDBPyConnection) -> list[str]:
 def run_model_tests(con: duckdb.DuckDBPyConnection) -> list[dict]:
     results = []
     for name, sql in model_test_files():
-        failing = con.execute(f"SELECT count(*) FROM ({sql.strip().rstrip(';')})").fetchone()[0]
+        failing = fetch_one(con, f"SELECT count(*) FROM ({sql.strip().rstrip(';')})")[0]
         results.append(
             {
                 "test": name.removesuffix(".sql"),
@@ -267,12 +269,13 @@ def table_fingerprints(con: duckdb.DuckDBPyConnection) -> dict[str, dict]:
     """Row count and an order-independent content hash per output table."""
     result = {}
     for table in OUTPUT_TABLES:
-        rows, digest = con.execute(
+        rows, digest = fetch_one(
+            con,
             f"""
             SELECT count(*), coalesce(md5(string_agg(row_text, chr(10) ORDER BY row_text)), '')
             FROM (SELECT CAST(t AS VARCHAR) AS row_text FROM {table} AS t)
-            """
-        ).fetchone()
+            """,
+        )
         result[table] = {"rows": rows, "md5": digest}
     return result
 

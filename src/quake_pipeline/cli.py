@@ -7,7 +7,7 @@ import json
 import sys
 from datetime import date
 
-from .config import load_settings
+from .config import Settings, load_settings
 from .pipeline import (
     RunSummary,
     daily_window,
@@ -87,7 +87,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "fingerprint":
         con = connect(settings)
         try:
-            out = {"tables": table_fingerprints(con)}
+            out: dict[str, object] = {"tables": table_fingerprints(con)}
         finally:
             con.close()
         if args.files:
@@ -125,7 +125,7 @@ def _report(summary: RunSummary) -> int:
     return 0 if summary.status == "success" else 1
 
 
-def _runs_table(settings, limit: int, markdown: bool) -> str:
+def _runs_table(settings: Settings, limit: int, markdown: bool) -> str:
     con = connect(settings)
     try:
         rows = con.execute(

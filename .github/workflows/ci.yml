@@ -22,5 +22,7 @@ jobs:
         run: |
           uv run ruff check .
           uv run ruff format --check .
-      - name: Test (offline, synthetic fixtures)
-        run: uv run pytest
+      - name: Type check
+        run: uv run mypy
+      - name: Test with coverage (offline, synthetic fixtures)
+        run: uv run pytest --cov --cov-report=term

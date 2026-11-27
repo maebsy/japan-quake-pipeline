@@ -35,7 +35,8 @@ fingerprint() {
   step uv sync --locked
   step uv run ruff check .
   step uv run ruff format --check .
-  step uv run pytest
+  step uv run mypy
+  step uv run pytest --cov --cov-report=term
   step uv run quake backfill --start "$START" --end "$END"
   fingerprint fp1
   step uv run quake backfill --start "$START" --end "$END"
