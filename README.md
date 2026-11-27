@@ -8,7 +8,8 @@ analytics layer, idempotent re-runs and backfills, and run metadata, at a size t
 laptop.
 
 Design notes: [docs/design.md](docs/design.md). Table and column reference:
-[docs/data-dictionary.md](docs/data-dictionary.md).
+[docs/data-dictionary.md](docs/data-dictionary.md). SQL analysis of the 2025 data, generated
+from the warehouse: [docs/analysis-2025.md](docs/analysis-2025.md).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/daily-activity-dark.png">
@@ -31,6 +32,9 @@ USGS FDSN API ─▶ raw/ (JSON per UTC day) ─▶ checks ─▶ lake/ (Parquet
 - **Idempotent.** Each day is replaced with a delete-insert inside one transaction, and every
   write is ordered. Re-running a day or a range gives the same output, which is checked with
   content and file hashes (`quake fingerprint`).
+- **Concurrent extract, sequential load.** API calls run on a small thread pool
+  (`--workers`, default 4). Results are consumed in date order and loaded by a single
+  DuckDB writer, so the output does not depend on the worker count.
 - **Backfill and replay.** `quake backfill --start --end` uses the same code path.
   `quake rebuild` rebuilds every derived table offline from the landed raw files.
 - **Data-quality checks at load time.** Schema contract, null keys, value ranges, duplicate ids
@@ -49,9 +53,12 @@ USGS FDSN API ─▶ raw/ (JSON per UTC day) ─▶ checks ─▶ lake/ (Parquet
 - **SQL analytics layer.** A deduplicating staging view, an event fact table with JST dates
   and magnitude/depth bands, and daily and monthly aggregates. Days with no events are kept,
   and partial days are flagged.
-- **Automation.** CI runs ruff, mypy (`disallow_untyped_defs`) and pytest with a 90% branch
-  coverage floor on every push and pull request. A daily ingest workflow is written, but its
-  schedule is commented out (not enabled).
+- **Freshness check.** `quake freshness` exits non-zero when the newest loaded day lags behind
+  yesterday (UTC) or a recent day never loaded, so a stalled schedule fails visibly.
+- **Automation.** CI runs ruff and mypy (`disallow_untyped_defs`), plus pytest with a 90% branch
+  coverage floor on Python 3.11–3.14 (Ubuntu) and 3.12 (Windows), on every push and pull
+  request. A daily ingest workflow (run, then freshness check) is written, but its schedule is
+  commented out (not enabled).
 
 ## Data source and license
 
@@ -82,10 +89,11 @@ Commands (all accept `--data-dir`, default `./data` or `$QUAKE_DATA_DIR`):
 
 | Command | What it does |
 |---|---|
-| `quake run [--date D] [--lookback N] [--revisit A,B]` | scheduled run: re-process UTC days D−N+1..D plus the days A and B days before D (defaults: yesterday, 7, `100,180`) |
-| `quake backfill --start S --end E [--from-raw]` | process an explicit range, from the API or from landed raw files |
+| `quake run [--date D] [--lookback N] [--revisit A,B] [--workers W]` | scheduled run: re-process UTC days D−N+1..D plus the days A and B days before D (defaults: yesterday, 7, `100,180`) |
+| `quake backfill --start S --end E [--from-raw] [--workers W]` | process an explicit range, from the API or from landed raw files |
 | `quake rebuild` | drop derived data and rebuild everything from landed raw files, offline |
 | `quake fingerprint [--files]` | row counts and content hashes of all output tables (and Parquet files) |
+| `quake freshness [--max-lag-days N] [--window N]` | exit 1 if the newest day lags behind yesterday or recent days are missing |
 | `quake runs [--limit N] [--markdown]` | recent run metadata |
 
 Set `QUAKE_USER_AGENT` to identify your client to USGS.
@@ -199,11 +207,13 @@ src/quake_pipeline/
   schema.py      source contract and parsing
   quality.py     row and batch checks
   warehouse.py   DDL, partition load (Parquet + delete-insert), models, exports, fingerprints
-  pipeline.py    orchestration and run metadata
+  pipeline.py    orchestration (concurrent extract, sequential load) and run metadata
+  monitor.py     freshness check
   cli.py         `quake` command
   sql/           analytics models, run in file order
   sql_tests/     model tests: each SELECT returns offending rows, zero rows = pass
 tests/           pytest, synthetic USGS-shaped fixtures, no network
-scripts/         measure.sh (reproduces "Measured results"), stats.py, plot_daily.py (chart)
+scripts/         measure.sh (reproduces "Measured results"), stats.py, report.py (analysis),
+                 plot_daily.py (chart)
 docs/            design notes, data dictionary, measurement logs, chart images
 ```

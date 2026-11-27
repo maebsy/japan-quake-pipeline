@@ -63,4 +63,6 @@ print(json.dumps(fps[0]["tables"], sort_keys=True))
 PY
   echo "--- stats"
   uv run python scripts/stats.py "$QUAKE_DATA_DIR"
+  echo "--- report"
+  uv run python scripts/report.py "$QUAKE_DATA_DIR" docs/analysis-2025.md
 } 2>&1 | tee "$OUT/log.txt"

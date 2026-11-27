@@ -10,7 +10,7 @@ USGS（米国地質調査所）が公開している日本周辺の地震デー�
 - 再実行・バックフィルの冪等性
 - 実行メタデータの記録
 
-設計の詳細は [docs/design.md](docs/design.md)、テーブルと列の定義は [docs/data-dictionary.md](docs/data-dictionary.md) にまとめています（いずれも英語）。
+設計の詳細は [docs/design.md](docs/design.md)、テーブルと列の定義は [docs/data-dictionary.md](docs/data-dictionary.md)、2025年のデータの SQL 分析は [docs/analysis-2025.md](docs/analysis-2025.md) にまとめています（いずれも英語）。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/daily-activity-dark.png">
@@ -31,12 +31,14 @@ USGS FDSN API ─▶ raw/（UTC日ごとの JSON）─▶ 品質チェック ─
 
 - **日次の差分取り込み**：処理の単位は UTC の1日です。`quake run` は直近7日分に加えて、100日前と180日前の日も再処理します。USGS の確定版レビューは数か月後に反映されるためです（根拠は下記の計測結果）。
 - **冪等性**：1日分のデータを1トランザクション内の delete-insert で丸ごと置き換えます。書き込みはすべて順序を固定しています。同じ入力なら出力のハッシュも一致し、`quake fingerprint` で確認できます。
+- **取得は並行、ロードは逐次**：API 呼び出しは小さなスレッドプールで並行して行います（`--workers`、既定値4）。結果は日付順に受け取り、DuckDB への書き込みは1つの接続で順番に行うため、出力はワーカー数に左右されません。
 - **バックフィルと再生**：`quake backfill --start --end` は日次処理と同じコードを使います。`quake rebuild` は保存済みの raw ファイルから、ネットワークを使わずに全テーブルを再構築します。
 - **ロード時の品質チェック**：スキーマ契約、キー列の NULL、値の範囲、ID の重複、除外行の割合を検査します。不正な行は理由付きで `quarantine/` に隔離します。チェックに失敗した日は直前の正常なデータを保持し、終了コードは非ゼロになります。
 - **モデルテスト**：SQL モデルの構築後、6つの SQL アサーション（一意性、NULL、許容値、レイヤー間の件数照合）を実行します。1つでも失敗すると marts を出力せず、前回の出力をそのまま残します。
 - **変更の追跡**：1日分を置き換える前に、保存済みのデータと比較します。新規、変更（USGS の `updated` 時刻が更新されたもの）、上流で削除されたイベントの件数を、日ごと・実行ごとに記録します。
 - **実行メタデータ**：`pipeline_runs`、`partition_loads`、`model_test_results` に、件数・処理時間・チェック結果・テスト結果を記録します。一覧は `quake runs` で表示できます。
-- **自動化**：push と pull request のたびに、CI で ruff、mypy（`disallow_untyped_defs`）、pytest を実行します。pytest にはブランチカバレッジ90%以上の条件を設けています。日次実行のワークフローも用意していますが、スケジュールはコメントアウトしたままで、有効化していません。
+- **鮮度チェック**：`quake freshness` は、最新の取り込み日が前日（UTC）より古い場合や、直近に取り込めていない日がある場合に非ゼロで終了します。定期実行が止まったときに検知できます。
+- **自動化**：push と pull request のたびに、CI で ruff と mypy（`disallow_untyped_defs`）を実行し、pytest を Python 3.11〜3.14（Ubuntu）と 3.12（Windows）で実行します。pytest にはブランチカバレッジ90%以上の条件を設けています。日次実行のワークフローも用意していますが、スケジュールはコメントアウトしたままで、有効化していません。
 
 ## データソースとライセンス
 
@@ -64,6 +66,7 @@ uv run quake fingerprint --files
 | `quake backfill --start S --end E [--from-raw]` | 指定期間を処理（API から、または保存済み raw から） |
 | `quake rebuild` | 派生データを削除し、保存済み raw からオフラインで再構築 |
 | `quake fingerprint [--files]` | 全出力テーブルの件数とハッシュ（`--files` で Parquet ファイルのハッシュも表示） |
+| `quake freshness [--max-lag-days N] [--window N]` | 最新日が前日より古い、または直近に欠けた日がある場合は終了コード1 |
 | `quake runs [--limit N] [--markdown]` | 最近の実行メタデータ |
 
 ## 計測結果

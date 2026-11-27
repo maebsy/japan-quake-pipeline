@@ -155,10 +155,31 @@ reports `changed > 0` is catching exactly the late reviews the window was design
 revisit keeps reporting zero for weeks, the window can be moved. The new columns are added to
 existing warehouses by an idempotent `ALTER TABLE … ADD COLUMN IF NOT EXISTS` on connect.
 
+## Concurrent extract, sequential load
+
+Almost all of a backfill's wall time is waiting on the API. Extract therefore runs on a
+thread pool (`--workers`, default 4, a moderate load for a public service). Each worker
+fetches one day and lands its raw file, and each day has its own file, so the workers never
+write to the same place. `ThreadPoolExecutor.map` returns results in input order, so the
+main thread loads days into DuckDB strictly in date order over one connection. DuckDB has a
+single writer, and the load order is what makes outputs deterministic. A test makes earlier
+days answer later, checks that fetches overlapped and finished out of order, and checks
+that the fingerprints equal those of a sequential run. `scripts/measure.sh` does the same
+comparison on real data: the full run uses `--workers 1`, the re-run uses the default.
+
+## Freshness
+
+A run can succeed and still leave the warehouse stale, for example when the schedule stops
+firing or a failed day is never repaired. `quake freshness` compares the partition ledger
+with what a daily schedule should have produced by today: the newest loaded day must be
+within `--max-lag-days` of yesterday (UTC), and no day in the trailing `--window` may be
+missing. The daily workflow runs it after the pipeline, with the window equal to the lookback.
+
 ## Code quality gates
 
-CI runs ruff (lint and format), mypy with `disallow_untyped_defs` over `src/`, and pytest
-with branch coverage and a 90% floor (`fail_under` in `pyproject.toml`). Tests never touch
+CI runs ruff (lint and format) and mypy with `disallow_untyped_defs` over `src/` in one job.
+It runs pytest, with branch coverage and a 90% floor (`fail_under` in `pyproject.toml`), on
+Python 3.11–3.14 on Ubuntu and on 3.12 on Windows. Tests never touch
 the network: the USGS client takes an injectable opener, and the pipeline takes an injectable
 fetch function.
 
