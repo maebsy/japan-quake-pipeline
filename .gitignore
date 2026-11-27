@@ -7,3 +7,6 @@ dist/
 # Pipeline outputs are reproducible from the public API; never committed.
 data/
 measurements/latest/
+.coverage
+coverage.xml
+htmlcov/

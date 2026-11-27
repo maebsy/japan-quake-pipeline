@@ -1,11 +1,19 @@
 # japan-quake-pipeline
 
+English | [日本語](README.ja.md)
+
 An incremental daily batch pipeline for USGS earthquake data around Japan, built on Python,
 DuckDB and Parquet. It covers incremental loading, data-quality checks at load time, a SQL
 analytics layer, idempotent re-runs and backfills, and run metadata, at a size that runs on a
 laptop.
 
-Design notes: [docs/design.md](docs/design.md).
+Design notes: [docs/design.md](docs/design.md). Table and column reference:
+[docs/data-dictionary.md](docs/data-dictionary.md).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/daily-activity-dark.png">
+  <img alt="Bar chart of earthquakes per JST day around Japan in 2025. Most days have 0 to 10 events; the busiest day, Nov 9, had 53 events (max M6.8); the largest earthquake, M7.6, was on Dec 8." src="docs/img/daily-activity-light.png">
+</picture>
 
 ## What it does
 
@@ -32,14 +40,18 @@ USGS FDSN API ─▶ raw/ (JSON per UTC day) ─▶ checks ─▶ lake/ (Parquet
   uniqueness, nulls, accepted values and reconciliation between layers (for example, the daily
   aggregate must add up to the fact table). If any fails, the marts are not exported, the
   previous export stays, and the run is marked failed.
+- **Change tracking.** Before a day is replaced, the stored version is compared with the new
+  one: events that are new, changed (USGS `updated` time moved) or deleted upstream are
+  counted per day and per run.
 - **Run metadata.** `pipeline_runs`, `partition_loads` and `model_test_results` record row
   counts, durations, check results and test results per run and per day. `quake runs` prints
   them.
 - **SQL analytics layer.** A deduplicating staging view, an event fact table with JST dates
   and magnitude/depth bands, and daily and monthly aggregates. Days with no events are kept,
   and partial days are flagged.
-- **Automation.** CI (ruff + pytest) runs on push and pull request. A daily ingest workflow is
-  written, but its schedule is commented out (not enabled).
+- **Automation.** CI runs ruff, mypy (`disallow_untyped_defs`) and pytest with a 90% branch
+  coverage floor on every push and pull request. A daily ingest workflow is written, but its
+  schedule is commented out (not enabled).
 
 ## Data source and license
 
@@ -185,6 +197,6 @@ src/quake_pipeline/
   sql/           analytics models, run in file order
   sql_tests/     model tests: each SELECT returns offending rows, zero rows = pass
 tests/           pytest, synthetic USGS-shaped fixtures, no network
-scripts/         measure.sh (reproduces "Measured results"), stats.py
-docs/            design notes and the measurement log
+scripts/         measure.sh (reproduces "Measured results"), stats.py, plot_daily.py (chart)
+docs/            design notes, data dictionary, measurement logs, chart images
 ```
