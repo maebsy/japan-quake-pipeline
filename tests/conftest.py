@@ -74,7 +74,7 @@ class FakeSource:
         self.days = dict(days or {})
         self.calls: list[date] = []
 
-    def __call__(self, day: date, settings: Settings) -> bytes:
+    def __call__(self, day: date, settings: Settings, **_kwargs: object) -> bytes:
         self.calls.append(day)
         value = self.days.get(day, payload())
         if isinstance(value, Exception):

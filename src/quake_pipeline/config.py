@@ -38,10 +38,14 @@ class Settings:
     revisit_days: tuple[int, ...] = (100, 180)
     # A partition fails when rejected rows exceed max(1, ratio * rows_in_window).
     max_reject_ratio: float = 0.05
-    # Concurrent API requests during extract; loading stays sequential.
-    fetch_workers: int = 4
+    # Concurrent API requests during extract; loading stays sequential. Requests from all
+    # workers share one rate limit. 4 workers without a limit were answered with HTTP 429.
+    fetch_workers: int = 2
+    max_requests_per_second: float = 2.0
     http_timeout_s: float = 30.0
-    http_retries: int = 3
+    http_retries: int = 5
+    rate_limit_backoff_s: float = 10.0
+    max_backoff_s: float = 60.0
 
     @property
     def raw_dir(self) -> Path:

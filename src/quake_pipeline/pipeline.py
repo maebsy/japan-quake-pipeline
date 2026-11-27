@@ -14,7 +14,7 @@ from datetime import UTC, date, datetime, timedelta
 import duckdb
 
 from .config import Settings
-from .extract import ExtractError, fetch_day, land_raw, read_raw
+from .extract import ExtractError, RateLimiter, fetch_day, land_raw, read_raw
 from .quality import QualityError
 from .schema import SchemaError
 from .warehouse import (
@@ -106,7 +106,12 @@ def run_partitions(
     """Load `days` in date order. With workers > 1 the API calls run concurrently, but
     loading stays sequential and in date order, so outputs do not depend on `workers`."""
     days = list(days)
-    fetch = fetch or fetch_day
+    if fetch is None:
+        limiter = RateLimiter(settings.max_requests_per_second)
+
+        def fetch(day: date, settings: Settings) -> bytes:
+            return fetch_day(day, settings, limiter=limiter)
+
     if workers < 1:
         raise ValueError("workers must be >= 1")
     con = connect(settings)

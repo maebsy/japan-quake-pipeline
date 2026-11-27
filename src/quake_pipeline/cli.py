@@ -45,7 +45,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="comma-separated ages in days to re-process as well, or 'none' (default: 100,180)",
     )
 
-    workers_help = "concurrent API requests (default: 4); loading stays sequential"
+    workers_help = "concurrent API requests (default: 2, max 2 req/s); loading stays sequential"
     run.add_argument("--workers", type=int, help=workers_help)
 
     backfill = sub.add_parser("backfill", help="process an explicit UTC date range")

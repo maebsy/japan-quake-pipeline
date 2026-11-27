@@ -158,7 +158,7 @@ existing warehouses by an idempotent `ALTER TABLE … ADD COLUMN IF NOT EXISTS` 
 ## Concurrent extract, sequential load
 
 Almost all of a backfill's wall time is waiting on the API. Extract therefore runs on a
-thread pool (`--workers`, default 4, a moderate load for a public service). Each worker
+thread pool (`--workers`, default 2). All workers share one rate limit (see below). Each worker
 fetches one day and lands its raw file, and each day has its own file, so the workers never
 write to the same place. `ThreadPoolExecutor.map` returns results in input order, so the
 main thread loads days into DuckDB strictly in date order over one connection. DuckDB has a
@@ -166,6 +166,28 @@ single writer, and the load order is what makes outputs deterministic. A test ma
 days answer later, checks that fetches overlapped and finished out of order, and checks
 that the fingerprints equal those of a sequential run. `scripts/measure.sh` does the same
 comparison on real data: the full run uses `--workers 1`, the re-run uses the default.
+
+## Politeness and rate limits
+
+The first concurrent version used 4 workers and no rate limit. In the measurement on
+2026-11-27 ([log](measurements/2026-11-27-rate-limited/log.txt)), the 4-worker re-run made
+365 requests in 54 s, about 6.7 per second. The next run, a few seconds later, got HTTP 429
+(Too Many Requests) on all 9 requests. The old retry policy (3 attempts, 1 s and 2 s apart)
+gave up quickly. The responses carried no `Retry-After` header, and the API still answered 429
+several minutes later. The run failed loudly and stored data was untouched: failed days keep
+their last good version, and the fingerprints still matched. But the client was impolite.
+
+Changes made in response:
+
+- a `RateLimiter` shared by all workers spaces request starts at least 1/N seconds apart
+  (`max_requests_per_second`, default 2);
+- the default worker count dropped from 4 to 2;
+- 429 and 503 responses honour `Retry-After` (seconds or HTTP date). Without it, a 429 backs
+  off for 10, 20, 40 and then 60 s (capped), with 5 attempts in total. Other transient errors
+  back off for 1, 2, 4 … s.
+
+The USGS pages that were read publish no numeric limit, so 2 requests per second is a
+conservative choice, not a documented quota.
 
 ## Freshness
 

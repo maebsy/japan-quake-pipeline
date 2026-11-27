@@ -37,8 +37,8 @@ fingerprint() {
   step uv run ruff format --check .
   step uv run mypy
   step uv run pytest --cov --cov-report=term
-  # Full run with sequential API calls, then the re-run with the default 4 concurrent
-  # fetches: the comparison covers both idempotency and fetch concurrency.
+  # Full run with sequential API calls, then the re-run with the default 2 concurrent
+  # fetches (rate-limited to 2 requests/s): the comparison covers both idempotency and fetch concurrency.
   step uv run quake backfill --start "$START" --end "$END" --workers 1
   fingerprint fp1
   step uv run quake backfill --start "$START" --end "$END"
@@ -53,7 +53,7 @@ fingerprint() {
 import json, sys
 out = sys.argv[1]
 fps = [json.load(open(f"{out}/fp{i}.json")) for i in range(1, 5)]
-labels = {2: "API re-run (4 workers)", 3: "offline rebuild", 4: "scheduled run"}
+labels = {2: "API re-run (2 workers)", 3: "offline rebuild", 4: "scheduled run"}
 for i in (2, 3, 4):
     same_tables = fps[0]["tables"] == fps[i - 1]["tables"]
     same_files = fps[0]["files"] == fps[i - 1]["files"]

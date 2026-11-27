@@ -32,9 +32,12 @@ USGS FDSN API ─▶ raw/ (JSON per UTC day) ─▶ checks ─▶ lake/ (Parquet
 - **Idempotent.** Each day is replaced with a delete-insert inside one transaction, and every
   write is ordered. Re-running a day or a range gives the same output, which is checked with
   content and file hashes (`quake fingerprint`).
-- **Concurrent extract, sequential load.** API calls run on a small thread pool
-  (`--workers`, default 4). Results are consumed in date order and loaded by a single
-  DuckDB writer, so the output does not depend on the worker count.
+- **Concurrent extract, sequential load, polite client.** API calls run on a small thread
+  pool (`--workers`, default 2) under one shared rate limit (2 requests/s). 429s honour
+  `Retry-After` or back off up to 60 s. Results are consumed in date order and loaded by a
+  single DuckDB writer, so the output does not depend on the worker count. The rate limit was
+  added after an unthrottled 4-worker run got HTTP 429 from USGS; see
+  [design notes](docs/design.md#politeness-and-rate-limits).
 - **Backfill and replay.** `quake backfill --start --end` uses the same code path.
   `quake rebuild` rebuilds every derived table offline from the landed raw files.
 - **Data-quality checks at load time.** Schema contract, null keys, value ranges, duplicate ids
