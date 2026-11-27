@@ -70,6 +70,12 @@ CREATE TABLE IF NOT EXISTS partition_loads (
     checks              JSON,
     error               VARCHAR
 );
+CREATE TABLE IF NOT EXISTS model_test_results (
+    run_id        VARCHAR,
+    test_name     VARCHAR,
+    failing_rows  BIGINT,
+    status        VARCHAR
+);
 """
 
 EVENT_COLUMNS = (
@@ -179,13 +185,22 @@ def load_partition(
     return counts, checks
 
 
-def model_files() -> list[tuple[str, str]]:
-    sql_dir = resources.files("quake_pipeline").joinpath("sql")
+def _sql_files(folder: str) -> list[tuple[str, str]]:
+    sql_dir = resources.files("quake_pipeline").joinpath(folder)
     files = sorted(
         (entry for entry in sql_dir.iterdir() if entry.name.endswith(".sql")),
         key=lambda e: e.name,
     )
     return [(f.name, f.read_text(encoding="utf-8")) for f in files]
+
+
+def model_files() -> list[tuple[str, str]]:
+    return _sql_files("sql")
+
+
+def model_test_files() -> list[tuple[str, str]]:
+    """Each test is a SELECT that returns the offending rows; zero rows means pass."""
+    return _sql_files("sql_tests")
 
 
 def build_models(con: duckdb.DuckDBPyConnection) -> list[str]:
@@ -194,6 +209,20 @@ def build_models(con: duckdb.DuckDBPyConnection) -> list[str]:
         con.execute(sql)
         built.append(name)
     return built
+
+
+def run_model_tests(con: duckdb.DuckDBPyConnection) -> list[dict]:
+    results = []
+    for name, sql in model_test_files():
+        failing = con.execute(f"SELECT count(*) FROM ({sql.strip().rstrip(';')})").fetchone()[0]
+        results.append(
+            {
+                "test": name.removesuffix(".sql"),
+                "failing_rows": failing,
+                "status": "pass" if failing == 0 else "fail",
+            }
+        )
+    return results
 
 
 def export_marts(con: duckdb.DuckDBPyConnection, settings: Settings) -> list[Path]:

@@ -28,8 +28,13 @@ USGS FDSN API ─▶ raw/ (JSON per UTC day) ─▶ checks ─▶ lake/ (Parquet
 - **Data-quality checks at load time.** Schema contract, null keys, value ranges, duplicate ids
   and a reject threshold. Bad rows go to `quarantine/` with a reason. A failing day keeps its
   last good version, and the run exits non-zero.
-- **Run metadata.** `pipeline_runs` and `partition_loads` record row counts, durations and
-  check results per run and per day. `quake runs` prints them.
+- **Model tests before publishing.** After the SQL models are built, six SQL assertions check
+  uniqueness, nulls, accepted values and reconciliation between layers (for example, the daily
+  aggregate must add up to the fact table). If any fails, the marts are not exported, the
+  previous export stays, and the run is marked failed.
+- **Run metadata.** `pipeline_runs`, `partition_loads` and `model_test_results` record row
+  counts, durations, check results and test results per run and per day. `quake runs` prints
+  them.
 - **SQL analytics layer.** A deduplicating staging view, an event fact table with JST dates
   and magnitude/depth bands, and daily and monthly aggregates. Days with no events are kept,
   and partial days are flagged.
@@ -83,7 +88,7 @@ Set `QUAKE_USER_AGENT` to identify your client to USGS.
 | `agg_daily_activity` | one row per JST day: counts, M4+/M5+, max magnitude, largest event, `is_complete_day` |
 | `agg_monthly_magnitude_depth` | JST month × magnitude band × depth class |
 | `agg_monthly_region` | JST month × USGS place region |
-| `pipeline_runs`, `partition_loads` | run metadata (not part of the fingerprinted outputs) |
+| `pipeline_runs`, `partition_loads`, `model_test_results` | run metadata (not part of the fingerprinted outputs) |
 
 ## Measured results
 
@@ -178,6 +183,7 @@ src/quake_pipeline/
   pipeline.py    orchestration and run metadata
   cli.py         `quake` command
   sql/           analytics models, run in file order
+  sql_tests/     model tests: each SELECT returns offending rows, zero rows = pass
 tests/           pytest, synthetic USGS-shaped fixtures, no network
 scripts/         measure.sh (reproduces "Measured results"), stats.py
 docs/            design notes and the measurement log

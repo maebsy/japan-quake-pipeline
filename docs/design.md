@@ -98,6 +98,26 @@ A failed partition keeps its previous good version in the lake and the warehouse
 continues with the other days, ends as `partial`, and the CLI exits with code 1, so a
 scheduler marks it red. Every check result is stored as JSON in `partition_loads.checks`.
 
+## Model tests
+
+Load-time checks protect the silver layer. They cannot catch a bug in the SQL models. So after
+`sql/*.sql` runs, every file in `sql_tests/` runs as well. Each one is a SELECT that returns
+the offending rows, in the style of dbt's singular tests:
+
+| Test | Asserts |
+|---|---|
+| `fct_events_unique_event_id` | one row per event after cross-partition deduplication |
+| `fct_events_not_null` | key and derived columns are never null |
+| `fct_events_accepted_values` | magnitude bands and depth classes take documented values only |
+| `fct_events_reconciles_with_events` | fact rows = distinct event ids in silver |
+| `partitions_reconcile_with_events` | the partition ledger matches stored rows per day |
+| `aggregates_reconcile_with_fct` | daily and monthly aggregates add up to the fact table |
+
+The results go to `model_test_results`. If any test fails, `export_marts` is skipped, so the
+previous Parquet marts stay as the last good published version. The run is recorded as
+`failed`, and the CLI exits non-zero. Each test has a unit test that breaks the built tables
+in the matching way and checks that the defect is caught.
+
 ## Determinism
 
 The target is that identical inputs give byte-identical outputs:

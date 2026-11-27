@@ -14,7 +14,14 @@ from .config import Settings
 from .extract import ExtractError, fetch_day, land_raw, read_raw
 from .quality import QualityError
 from .schema import SchemaError
-from .warehouse import MART_TABLES, build_models, connect, export_marts, load_partition
+from .warehouse import (
+    MART_TABLES,
+    build_models,
+    connect,
+    export_marts,
+    load_partition,
+    run_model_tests,
+)
 
 Fetcher = Callable[[date, Settings], bytes]
 
@@ -36,6 +43,7 @@ class RunSummary:
     duration_ms: int
     models_ms: int
     partitions: list[PartitionResult] = field(default_factory=list)
+    model_tests: list[dict] = field(default_factory=list)
 
     @property
     def failed(self) -> list[PartitionResult]:
@@ -96,17 +104,29 @@ def run_partitions(
 
         t_models = time.perf_counter()
         build_models(con)
-        export_marts(con, settings)
+        summary.model_tests = run_model_tests(con)
+        con.executemany(
+            "INSERT INTO model_test_results VALUES (?, ?, ?, ?)",
+            [[run_id, t["test"], t["failing_rows"], t["status"]] for t in summary.model_tests],
+        )
+        failed_tests = [t["test"] for t in summary.model_tests if t["status"] == "fail"]
+        # Marts are only published when every model test passes; otherwise the previous
+        # export stays in place for consumers.
+        if not failed_tests:
+            export_marts(con, settings)
         summary.models_ms = _ms_since(t_models)
 
         n_failed = len(summary.failed)
-        if n_failed == 0:
-            summary.status = "success"
-        elif n_failed == len(days):
+        if failed_tests or n_failed == len(days):
             summary.status = "failed"
+        elif n_failed == 0:
+            summary.status = "success"
         else:
             summary.status = "partial"
-        error = "; ".join(f"{p.event_date}: {p.error}" for p in summary.failed) or None
+        errors = [f"{p.event_date}: {p.error}" for p in summary.failed]
+        if failed_tests:
+            errors.append(f"model tests failed: {', '.join(failed_tests)}; marts not exported")
+        error = "; ".join(errors) or None
     except Exception as exc:
         summary.status = "failed"
         error = f"{type(exc).__name__}: {exc}"

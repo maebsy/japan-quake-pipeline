@@ -104,14 +104,19 @@ def _report(summary: RunSummary) -> int:
     loaded = sum(p.rows_loaded or 0 for p in summary.partitions)
     rejected = sum(p.rows_rejected or 0 for p in summary.partitions)
     n_ok = len(summary.partitions) - len(summary.failed)
+    tests_ok = sum(t["status"] == "pass" for t in summary.model_tests)
     print(
         f"run {summary.run_id[:8]} {summary.command}: {summary.status} | "
         f"partitions {n_ok}/{len(summary.partitions)} ok | "
         f"rows loaded {loaded}, rejected {rejected} | "
+        f"model tests {tests_ok}/{len(summary.model_tests)} passed | "
         f"{summary.duration_ms} ms total, {summary.models_ms} ms models"
     )
     for p in summary.failed:
         print(f"  FAILED {p.event_date}: {p.error}", file=sys.stderr)
+    for t in summary.model_tests:
+        if t["status"] == "fail":
+            print(f"  MODEL TEST FAILED {t['test']}: {t['failing_rows']} rows", file=sys.stderr)
     return 0 if summary.status == "success" else 1
 
 
@@ -123,7 +128,9 @@ def _runs_table(settings, limit: int, markdown: bool) -> str:
             SELECT r.run_id[:8], r.command, r.status, strftime(r.started_at, '%Y-%m-%d %H:%M:%S'),
                    r.duration_ms, r.partitions_requested, r.partitions_failed,
                    coalesce(sum(l.rows_fetched), 0), coalesce(sum(l.rows_loaded), 0),
-                   coalesce(sum(l.rows_rejected), 0)
+                   coalesce(sum(l.rows_rejected), 0),
+                   (SELECT count(*) FILTER (WHERE t.status = 'pass') || '/' || count(*)
+                    FROM model_test_results t WHERE t.run_id = r.run_id)
             FROM pipeline_runs r LEFT JOIN partition_loads l USING (run_id)
             GROUP BY r.run_id, r.command, r.status, r.started_at, r.duration_ms,
                      r.partitions_requested, r.partitions_failed
@@ -144,6 +151,7 @@ def _runs_table(settings, limit: int, markdown: bool) -> str:
         "fetched",
         "loaded",
         "rejected",
+        "model tests",
     ]
     if markdown:
         lines = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
